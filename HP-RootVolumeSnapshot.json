@@ -1,0 +1,139 @@
+{
+  "description": "Get the root volume of an instance, and create new snapshot with custom tags",
+  "schemaVersion": "0.3",
+  "assumeRole": "{{ AutomationAssumeRole }}",
+  "parameters": {
+    "AutomationAssumeRole": {
+      "type": "String",
+      "description": "(Required) The ARN of the role that allows Automation to perform the actions on your behalf. If no role is specified, Systems Manager Automation uses your IAM permissions to use this runbook.",
+      "default": "arn:aws:iam::156514403137:role/Patch-Manager-AmazonSSMAutomationRole"
+    },
+    "InstanceId": {
+      "type": "String",
+      "description": "(Required) The Instance Id.",
+      "default": ""
+    }
+  },
+  "mainSteps": [
+    {
+      "name": "getInstanceDetails",
+      "action": "aws:executeAwsApi",
+      "nextStep": "getRootVolumeId",
+      "isEnd": false,
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "ec2",
+        "Api": "DescribeInstances",
+        "InstanceIds": [
+          "{{ InstanceId }}"
+        ]
+      },
+      "outputs": [
+        {
+          "Name": "rootDeviceName",
+          "Selector": "$.Reservations[0].Instances[0].RootDeviceName",
+          "Type": "String"
+        },
+        {
+          "Name": "nameTag",
+          "Selector": "$.Reservations[0].Instances[0].Tags[?(@.Key=='Name')].Value",
+          "Type": "String"
+        }
+      ]
+    },
+    {
+      "name": "getRootVolumeId",
+      "action": "aws:executeAwsApi",
+      "nextStep": "createSnapshot",
+      "isEnd": false,
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "ec2",
+        "Api": "DescribeVolumes",
+        "Filters": [
+          {
+            "Name": "attachment.device",
+            "Values": [
+              "{{ getInstanceDetails.rootDeviceName }}"
+            ]
+          },
+          {
+            "Name": "attachment.instance-id",
+            "Values": [
+              "{{ InstanceId }}"
+            ]
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "Name": "rootVolumeId",
+          "Selector": "$.Volumes[0].VolumeId",
+          "Type": "String"
+        }
+      ]
+    },
+    {
+      "name": "createSnapshot",
+      "action": "aws:executeAwsApi",
+      "nextStep": "verifySnapshot",
+      "isEnd": false,
+      "inputs": {
+        "Service": "ec2",
+        "Api": "CreateSnapshot",
+        "VolumeId": "{{ getRootVolumeId.rootVolumeId }}"
+      },
+      "outputs": [
+        {
+          "Name": "Payload",
+          "Selector": "SnapshotId",
+          "Type": "String"
+        }
+      ]
+    },
+    {
+      "name": "verifySnapshot",
+      "action": "aws:waitForAwsResourceProperty",
+      "nextStep": "createTags",
+      "isEnd": false,
+      "inputs": {
+        "Service": "ec2",
+        "Api": "DescribeSnapshots",
+        "SnapshotIds": [
+          "{{createSnapshot.Payload}}"
+        ],
+        "PropertySelector": "Snapshots[0].State",
+        "DesiredValues": [
+          "completed"
+        ]
+      }
+    },
+    {
+      "name": "createTags",
+      "action": "aws:createTags",
+      "maxAttempts": 3,
+      "isEnd": true,
+      "onFailure": "Abort",
+      "inputs": {
+        "ResourceType": "EC2",
+        "ResourceIds": [
+          "{{createSnapshot.Payload}}"
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "{{ getInstanceDetails.nameTag }}_rootVolume_Backup_{{global:DATE}}"
+          },
+          {
+            "Key": "AutomationExecutionId",
+            "Value": "{{automation:EXECUTION_ID}}"
+          },
+          {
+            "Key": "CreationDate",
+            "Value": "{{global:DATE}}"
+          }
+        ]
+      }
+    }
+  ]
+}
